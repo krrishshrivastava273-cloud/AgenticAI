@@ -2,14 +2,14 @@
 
 A full-stack research assistant built with FastAPI and React. Submit a topic and watch a three-step agent pipeline (Researcher, Analyst, and Writer) run in real time over Server-Sent Events (SSE). The final report is rendered as Markdown.
 
-The app runs in demo mode without an API key. Set an OpenRouter key to generate responses with a live model.
+Set `GEMINI_API_KEY` to generate responses with the Google Gemini API.
 
 ## Features
 
 - Real-time agent status updates over SSE
 - Markdown research report output
 - Demo mode that works without external API credentials
-- Optional OpenRouter integration
+- Google Gemini API integration (`google-genai`)
 - Configurable backend URL and CORS origins
 
 ## Project layout
@@ -41,7 +41,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Optionally copy `.env.example` to `.env` in the `backend` directory and add your OpenRouter key. Without it, the app uses demo responses.
+Copy `.env.example` to `.env` in the `backend` directory and add your `GEMINI_API_KEY`.
 
 ```bash
 uvicorn main:app --reload --port 8000
@@ -65,7 +65,8 @@ Open `http://localhost:5173`. By default, the frontend connects to `http://local
 
 | Variable | Used by | Purpose | Default |
 | --- | --- | --- | --- |
-| `OPENROUTER_API_KEY` | Backend | Enables live model responses | Demo mode when unset |
+| `GEMINI_API_KEY` | Backend | Enables Google Gemini API responses | Required |
+| `GEMINI_MODEL` | Backend | Gemini model name | `gemini-3.5-flash-lite` |
 | `ALLOWED_ORIGINS` | Backend | Comma-separated allowed browser origins | Local Vite origins |
 | `VITE_API_URL` | Frontend | Backend base URL, without a trailing slash | `http://localhost:8000` |
 
@@ -79,4 +80,16 @@ The frontend and backend can be deployed as separate services. Build the fronten
 uvicorn main:app --host 0.0.0.0 --port $PORT
 ```
 
-Configure `VITE_API_URL` to the deployed backend URL and `ALLOWED_ORIGINS` to the deployed frontend origin. Add `OPENROUTER_API_KEY` to the backend environment only if live model responses are needed. The backend exposes `GET /health` for health checks.
+## Deploy on Render
+
+**Backend (Web Service)**
+- **Root Directory**: `backend`
+- **Build Command**: `pip install -r requirements.txt`
+- **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- **Environment Variables**: `GEMINI_API_KEY`, `ALLOWED_ORIGINS`, `GEMINI_MODEL` *(optional, defaults to `gemini-3.5-flash-lite`)*, `PYTHON_VERSION` *(optional, e.g. `3.12.0` — also pinned in `backend/runtime.txt`)*
+
+**Frontend (Static Site)**
+- **Root Directory**: `frontend`
+- **Build Command**: `npm install && npm run build`
+- **Publish Directory**: `dist`
+- **Environment Variables**: `VITE_API_URL` (your deployed backend Render URL)

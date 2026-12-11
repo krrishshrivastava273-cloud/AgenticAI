@@ -1,19 +1,34 @@
 import asyncio
 import json
+import logging
 import os
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from google import genai
+from google.genai import types
 from pydantic import BaseModel
 
 load_dotenv(Path(__file__).with_name(".env"))
 
-app = FastAPI(title="AI Research Assistant")
+logger = logging.getLogger("uvicorn.error")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if not os.getenv("GEMINI_API_KEY"):
+        msg = "GEMINI_API_KEY is missing. Set GEMINI_API_KEY in backend/.env or your environment."
+        logger.error(msg)
+        raise RuntimeError(msg)
+    yield
+
+
+app = FastAPI(title="AI Research Assistant", lifespan=lifespan)
 
 origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
 app.add_middleware(
@@ -31,39 +46,23 @@ class ResearchRequest(BaseModel):
 
 
 async def ask_llm(role: str, prompt: str) -> str:
-    """Calls OpenRouter's free model router if a key is set; otherwise returns a demo response."""
-    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+    """Calls the Google Gemini API using GEMINI_API_KEY and GEMINI_MODEL."""
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is missing. Set GEMINI_API_KEY in backend/.env or your environment.")
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        if openrouter_key:
-            r = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {openrouter_key}",
-                    "HTTP-Referer": "http://localhost:5173",
-                    "X-Title": "AI Research Assistant",
-                },
-                json={
-                    "model": "openrouter/free",
-                    "messages": [
-                        {"role": "system", "content": f"You are a {role}."},
-                        {"role": "user", "content": prompt},
-                    ],
-                },
-            )
-            if r.is_error:
-                try:
-                    detail = r.json().get("error", {}).get("message", r.text)
-                except ValueError:
-                    detail = r.text
-                raise RuntimeError(f"OpenRouter API returned HTTP {r.status_code}: {detail[:1000]}")
-            answer = r.json().get("choices", [{}])[0].get("message", {}).get("content")
-            if not answer:
-                raise RuntimeError(f"OpenRouter returned no text for the {role} response.")
-            return answer
-
-    await asyncio.sleep(1.2)
-    return f"[Demo {role}] Summary for: {prompt[:80]}..."
+    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    client = genai.Client(api_key=api_key)
+    response = await client.aio.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=f"You are a {role}.",
+        ),
+    )
+    if not response.text:
+        raise RuntimeError(f"Gemini returned no text for the {role} response.")
+    return response.text
 
 
 async def run_agents(job_id: str, topic: str) -> None:
@@ -85,19 +84,10 @@ async def run_agents(job_id: str, topic: str) -> None:
 
         # 3. Writer Agent
         await send("agent_update", {"id": "writer", "status": "running"})
-        if os.getenv("OPENROUTER_API_KEY"):
-            report = await ask_llm(
-                "Report Writer",
-                f"Write a clean Markdown report on '{topic}' using:\n{notes}\n\n{analysis}",
-            )
-        else:
-            report = (
-                f"# {topic}\n\n"
-                f"> *Demo Mode (add `OPENROUTER_API_KEY` in `backend/.env` for live AI)*\n\n"
-                f"## Key Findings\n- Rapid adoption and innovation in **{topic}**.\n"
-                f"- Multi-agent workflows break complex tasks into Research, Analysis, and Writing.\n\n"
-                f"## Conclusion\n**{topic}** benefits from clear structure and real-time observability."
-            )
+        report = await ask_llm(
+            "Report Writer",
+            f"Write a clean Markdown report on '{topic}' using:\n{notes}\n\n{analysis}",
+        )
         await send("agent_update", {"id": "writer", "status": "done"})
         await send("completed", {"report": report})
     except Exception as e:
