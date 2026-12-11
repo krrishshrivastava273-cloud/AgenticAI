@@ -45,24 +45,47 @@ class ResearchRequest(BaseModel):
     topic: str
 
 
+def _is_transient_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return any(
+        token in msg
+        for token in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "TIMEOUT", "TIMED OUT", "CONNECTION")
+    )
+
+
 async def ask_llm(role: str, prompt: str) -> str:
-    """Calls the Google Gemini API using GEMINI_API_KEY and GEMINI_MODEL."""
+    """Calls the Google Gemini API with exponential-backoff retries on transient errors."""
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is missing. Set GEMINI_API_KEY in backend/.env or your environment.")
 
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     client = genai.Client(api_key=api_key)
-    response = await client.aio.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=f"You are a {role}.",
-        ),
-    )
-    if not response.text:
-        raise RuntimeError(f"Gemini returned no text for the {role} response.")
-    return response.text
+    backoff_seconds = (2, 4, 8)
+    last_exc: Exception | None = None
+
+    for attempt, wait in enumerate(backoff_seconds, start=1):
+        try:
+            response = await client.aio.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=f"You are a {role}.",
+                ),
+            )
+            if not response.text:
+                raise RuntimeError(f"Gemini returned no text for the {role} response.")
+            return response.text
+        except Exception as exc:
+            last_exc = exc
+            if not _is_transient_error(exc) or attempt == len(backoff_seconds):
+                break
+            logger.warning(f"Transient Gemini error on {role} (attempt {attempt}/{len(backoff_seconds)}), retrying in {wait}s.")
+            await asyncio.sleep(wait)
+
+    if last_exc and _is_transient_error(last_exc):
+        raise RuntimeError("The AI service is temporarily busy. Please try again in a moment.")
+    raise RuntimeError(f"Unable to generate the {role} response right now. Please try again.")
 
 
 async def run_agents(job_id: str, topic: str) -> None:
